@@ -18,7 +18,7 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 
-from utils.html_ast_parser import html_to_ast_dict, clean_html_for_aeo, parse_lightweight_html_ast
+from utils.html_ast_parser import clean_html_for_aeo
 
 load_dotenv() 
 API_KEY = os.getenv('GEMINI_API_KEY', '')
@@ -83,107 +83,86 @@ class DNAAnalysisResult:
         }
 
 
-class ASTChunker:
-    """Token-efficient HTML chunker using AEO-cleaned AST representation.
+class CleanedHTMLChunker:
+    """Token-efficient HTML chunker using AEO-cleaned HTML.
 
-    Instead of slicing raw HTML strings, this chunker:
-    1. Cleans the HTML with `clean_html_for_aeo` (strips visual noise).
-    2. Converts it into a lightweight JSON AST with `parse_lightweight_html_ast`.
-    3. Serialises the AST and, if it exceeds the token budget, splits at
-       the top-level `children` boundary so every chunk is still valid JSON.
+    Pipeline:
+    1. Cleans raw HTML with `clean_html_for_aeo` (strips visual noise,
+       preserves semantic tags, JSON-LD, and converts media to text context).
+    2. If the cleaned HTML fits within the token budget, returns it as one chunk.
+    3. If it exceeds the budget, splits the cleaned HTML string into
+       sequential text chunks by character count.
     """
 
     def __init__(self, max_tokens_per_chunk: int = 15000):
         self.max_tokens_per_chunk = max_tokens_per_chunk
+        # 1 token ≈ 4 chars for English / HTML
+        self.max_chars_per_chunk = max_tokens_per_chunk * 4
 
     # ------------------------------------------------------------------
     # helpers
     # ------------------------------------------------------------------
     @staticmethod
     def estimate_tokens(text: str) -> int:
-        """Rough token estimate (1 token ≈ 4 chars for English / JSON)."""
+        """Rough token estimate (1 token ≈ 4 chars)."""
         return len(text) // 4
 
     # ------------------------------------------------------------------
-    # public API – drop-in replacement for SemanticHTMLChunker
+    # public API – drop-in replacement
     # ------------------------------------------------------------------
     def chunk_html_with_structure(self, html: str) -> List[Dict[str, Any]]:
         """Return a list of chunk dicts compatible with ForensicDNAAnalyzer.
 
         Each chunk has the keys:
-            chunk_id, chunk_name, raw_html (actually JSON AST text),
+            chunk_id, chunk_name, raw_html (AEO-cleaned HTML string),
             structured_elements, section_type
         """
-        ast_dict = html_to_ast_dict(html)
-        ast_json = json.dumps(ast_dict, ensure_ascii=False)
+        cleaned_html = clean_html_for_aeo(html)
 
         # If it fits in one chunk, return immediately.
-        if self.estimate_tokens(ast_json) <= self.max_tokens_per_chunk:
+        if self.estimate_tokens(cleaned_html) <= self.max_tokens_per_chunk:
             return [{
-                'chunk_id': 'chunk_1_full_ast',
-                'chunk_name': 'Full Document AST',
-                'raw_html': ast_json,
+                'chunk_id': 'chunk_1_full',
+                'chunk_name': 'Full Cleaned Document',
+                'raw_html': cleaned_html,
                 'structured_elements': [],
-                'section_type': 'full_document_ast'
+                'section_type': 'full_cleaned_html'
             }]
 
-        # Otherwise, split the top-level children into buckets.
-        return self._split_ast_children(ast_dict)
+        # Otherwise, split into sequential text chunks.
+        return self._split_cleaned_html(cleaned_html)
 
     # ------------------------------------------------------------------
-    # private – AST-level splitting
+    # private – text-based splitting
     # ------------------------------------------------------------------
-    def _split_ast_children(self, ast_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Split a large AST into multiple chunks at the top-level children boundary."""
-        children = ast_dict.get('children', [])
-        if not children:
-            # Degenerate case – return what we have.
-            return [{
-                'chunk_id': 'chunk_1_ast',
-                'chunk_name': 'Document AST',
-                'raw_html': json.dumps(ast_dict, ensure_ascii=False),
-                'structured_elements': [],
-                'section_type': 'full_document_ast'
-            }]
-
+    def _split_cleaned_html(self, cleaned_html: str) -> List[Dict[str, Any]]:
+        """Split cleaned HTML into sequential chunks by character count."""
         chunks: List[Dict[str, Any]] = []
-        current_children: List[Any] = []
-        current_token_est = 0
+        total_len = len(cleaned_html)
         chunk_idx = 1
+        start = 0
 
-        for child in children:
-            child_json = json.dumps(child, ensure_ascii=False)
-            child_tokens = self.estimate_tokens(child_json)
+        while start < total_len:
+            end = min(start + self.max_chars_per_chunk, total_len)
 
-            if current_token_est + child_tokens > self.max_tokens_per_chunk and current_children:
-                # Flush the current bucket.
-                chunk_doc = {'tag': 'document_part', 'children': current_children}
-                chunks.append({
-                    'chunk_id': f'chunk_{chunk_idx}_ast',
-                    'chunk_name': f'Document AST Part {chunk_idx}',
-                    'raw_html': json.dumps(chunk_doc, ensure_ascii=False),
-                    'structured_elements': [],
-                    'section_type': 'partial_document_ast'
-                })
-                chunk_idx += 1
-                current_children = []
-                current_token_est = 0
+            # Try to avoid breaking mid-tag: search backwards for a '>' near the boundary
+            if end < total_len:
+                last_close = cleaned_html.rfind('>', start, end)
+                if last_close != -1 and last_close > start + (self.max_chars_per_chunk // 2):
+                    end = last_close + 1
 
-            current_children.append(child)
-            current_token_est += child_tokens
-
-        # Flush remaining
-        if current_children:
-            chunk_doc = {'tag': 'document_part', 'children': current_children}
+            chunk_text = cleaned_html[start:end]
             chunks.append({
-                'chunk_id': f'chunk_{chunk_idx}_ast',
-                'chunk_name': f'Document AST Part {chunk_idx}',
-                'raw_html': json.dumps(chunk_doc, ensure_ascii=False),
+                'chunk_id': f'chunk_{chunk_idx}_cleaned',
+                'chunk_name': f'Cleaned HTML Part {chunk_idx}',
+                'raw_html': chunk_text,
                 'structured_elements': [],
-                'section_type': 'partial_document_ast'
+                'section_type': 'partial_cleaned_html'
             })
+            chunk_idx += 1
+            start = end
 
-        return chunks[:5]  # Safety cap – same as the old chunker
+        return chunks[:5]  # Safety cap
 
 
 class ForensicDNAAnalyzer:
@@ -191,7 +170,7 @@ class ForensicDNAAnalyzer:
     
     def __init__(self, model_name: str = "gemini-1.5-flash"):
         self.model_name = model_name
-        self.chunker = ASTChunker()
+        self.chunker = CleanedHTMLChunker()
     
     def analyze_content_dna(self, classified_data: Dict[str, Any], 
                           ai_response: Dict[str, Any]) -> DNAAnalysisResult:
@@ -263,17 +242,17 @@ class ForensicDNAAnalyzer:
     
     def _analyze_chunk(self, chunk: Dict[str, Any], query: str, 
                       ai_overview: str, classification: str) -> Dict[str, Any]:
-        """Analyze an individual AST JSON chunk."""
+        """Analyze an individual cleaned HTML chunk."""
 
-        # The chunk['raw_html'] now contains a JSON AST string.
-        ast_content = chunk['raw_html']
+        # The chunk['raw_html'] contains AEO-cleaned semantic HTML.
+        html_content = chunk['raw_html']
         # Safety truncation at ~60 000 chars (≈15 000 tokens).
-        if len(ast_content) > 60000:
-            ast_content = ast_content[:60000] + '...}'
+        if len(html_content) > 60000:
+            html_content = html_content[:60000] + '...'
 
         prompt = f"""
         **ROLE:** Forensic Content DNA Analyst
-        **TASK:** Extract actionable insights from a website's structural AST for competitive analysis.
+        **TASK:** Extract actionable insights from cleaned HTML content for competitive analysis.
 
         CONTEXT:
         - User Query: {query}
@@ -281,23 +260,21 @@ class ForensicDNAAnalyzer:
         - Content Classification: {classification}
 
         **INPUT FORMAT:**
-        The content below is a **Relational JSON AST** (Abstract Syntax Tree) of a web page.
-        Each node may have:
-          • "tag"  – the HTML element name (e.g. "section", "article", "header").
-          • "text" – the direct text content of that node (null if none).
-          • "attributes" – semantic attributes (href, id, name, content, etc.).
-          • "children" – nested child nodes.
-          • Strings instead of objects represent Markdown-rendered semantic text (headings, lists, paragraphs).
-          • "structured_data" nodes contain JSON-LD / Schema.org data.
+        The content below is **AEO-cleaned semantic HTML**. All visual noise (styles, scripts,
+        forms, buttons, navigation, footers) has been stripped. What remains is:
+          • Semantic HTML tags: headings, paragraphs, lists, tables, articles, sections.
+          • Media context as text: images replaced with [Image: alt text], SVG icons with [Icon: label].
+          • Preserved JSON-LD / Schema.org structured data in <script type="application/ld+json"> blocks.
+          • Only SEO-critical meta tags (description, keywords, Open Graph, article metadata).
 
-        AST CHUNK TO ANALYZE:
+        CLEANED HTML CHUNK TO ANALYZE:
         Chunk ID: {chunk['chunk_id']}
         Section Type: {chunk['section_type']}
-        AST Content:
-        {ast_content}
+        HTML Content:
+        {html_content}
 
         **ANALYSIS REQUIREMENTS:**
-        1. Identify entities (tools, platforms, metrics) mentioned in the text/children.
+        1. Identify entities (tools, platforms, metrics) mentioned in the content.
         2. Extract statistics and numbers.
         3. Find unique value propositions.
         4. Analyze content structure (heading hierarchy, list patterns, structured data usage).
