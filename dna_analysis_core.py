@@ -16,8 +16,9 @@ from datetime import datetime
 
 from google import genai
 from google.genai import types
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
+
+from utils.html_ast_parser import html_to_ast_dict, clean_html_for_aeo, parse_lightweight_html_ast
 
 load_dotenv() 
 API_KEY = os.getenv('GEMINI_API_KEY', '')
@@ -82,184 +83,107 @@ class DNAAnalysisResult:
         }
 
 
-class SemanticHTMLChunker:
-    """Smart HTML chunking preserving DOM structure with overlaps"""
-    
-    def __init__(self, max_tokens_per_chunk: int = 15000, overlap_tokens: int = 50):
+class ASTChunker:
+    """Token-efficient HTML chunker using AEO-cleaned AST representation.
+
+    Instead of slicing raw HTML strings, this chunker:
+    1. Cleans the HTML with `clean_html_for_aeo` (strips visual noise).
+    2. Converts it into a lightweight JSON AST with `parse_lightweight_html_ast`.
+    3. Serialises the AST and, if it exceeds the token budget, splits at
+       the top-level `children` boundary so every chunk is still valid JSON.
+    """
+
+    def __init__(self, max_tokens_per_chunk: int = 15000):
         self.max_tokens_per_chunk = max_tokens_per_chunk
-        self.overlap_tokens = overlap_tokens
-    
-    def estimate_tokens(self, text: str) -> int:
+
+    # ------------------------------------------------------------------
+    # helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def estimate_tokens(text: str) -> int:
+        """Rough token estimate (1 token ≈ 4 chars for English / JSON)."""
         return len(text) // 4
-    
-    def get_dom_path(self, element) -> str:
-        """Generate DOM signature"""
-        path = []
-        current = element
-        while current and current.name:
-            tag = current.name.upper()
-            if current.get('class'):
-                tag += f".{current['class'][0]}"
-            path.insert(0, tag)
-            current = current.parent
-            if len(path) >= 5:
-                break
-        return ' > '.join(path)
-    
+
+    # ------------------------------------------------------------------
+    # public API – drop-in replacement for SemanticHTMLChunker
+    # ------------------------------------------------------------------
     def chunk_html_with_structure(self, html: str) -> List[Dict[str, Any]]:
-        """Create max 5 semantic chunks with DOM structure preserved"""
-        soup = BeautifulSoup(html, 'html.parser')
-        chunks = []
-        
-        chunk_1 = self._extract_metadata_chunk(soup)
-        if chunk_1:
-            chunks.append(chunk_1)
-        
-        chunk_2 = self._extract_structural_chunk(soup)
-        if chunk_2:
-            chunks.append(chunk_2)
-        
-        main_chunks = self._extract_main_content_with_overlap(soup)
-        chunks.extend(main_chunks)
-        
-        chunk_5 = self._extract_sidebar_chunk(soup)
-        if chunk_5:
-            chunks.append(chunk_5)
-        
-        return chunks[:5]  # Limit to 5 chunks max
-    
-    def _extract_metadata_chunk(self, soup: BeautifulSoup) -> Optional[Dict[str, Any]]:
-        head = soup.find('head')
-        if not head:
-            return None
-        
-        metadata_html = str(head)
-        json_ld = soup.find_all('script', type='application/ld+json')
-        for script in json_ld:
-            metadata_html += f"\n{str(script)}"
-        
-        structured = []
-        for tag in ['title', 'meta']:
-            for elem in head.find_all(tag):
-                structured.append({
-                    'tag': tag,
-                    'html': str(elem),
-                    'dom_path': self.get_dom_path(elem)
-                })
-        
-        return {
-            'chunk_id': 'chunk_1_metadata',
-            'chunk_name': 'Metadata Layer',
-            'raw_html': metadata_html[:self.max_tokens_per_chunk * 4],
-            'structured_elements': structured,
-            'section_type': 'metadata'
-        }
-    
-    def _extract_structural_chunk(self, soup: BeautifulSoup) -> Optional[Dict[str, Any]]:
-        structural_parts = []
-        
-        for tag_name in ['nav', 'header', 'footer']:
-            for elem in soup.find_all(tag_name):
-                structural_parts.append({
-                    'tag': tag_name,
-                    'html': str(elem)[:2000],
-                    'dom_path': self.get_dom_path(elem)
-                })
-        
-        if not structural_parts:
-            return None
-        
-        return {
-            'chunk_id': 'chunk_2_structural',
-            'chunk_name': 'Navigation & Structure',
-            'raw_html': '\n'.join([part['html'] for part in structural_parts]),
-            'structured_elements': structural_parts,
-            'section_type': 'structural'
-        }
-    
-    def _extract_main_content_with_overlap(self, soup: BeautifulSoup) -> List[Dict[str, Any]]:
-        main_chunks = []
-        
-        # Try to find main content area
-        main_content = (soup.find('main') or 
-                        soup.find('article') or 
-                        soup.find('div', class_=re.compile(r'content|main|article')))
-        
-        if main_content:
-            content_html = str(main_content)
-            if self.estimate_tokens(content_html) > self.max_tokens_per_chunk:
-                # Split large content
-                chunks = self._split_large_content(main_content)
-                main_chunks.extend(chunks)
-            else:
-                main_chunks.append({
-                    'chunk_id': 'chunk_3_main',
-                    'chunk_name': 'Main Content',
-                    'raw_html': content_html,
-                    'structured_elements': [],
-                    'section_type': 'main_content'
-                })
-        
-        return main_chunks
-    
-    def _extract_sidebar_chunk(self, soup: BeautifulSoup) -> Optional[Dict[str, Any]]:
-        sidebar = (soup.find('aside') or 
-                  soup.find('div', class_=re.compile(r'sidebar|side')))
-        
-        if not sidebar:
-            return None
-        
-        return {
-            'chunk_id': 'chunk_5_sidebar',
-            'chunk_name': 'Sidebar & Related',
-            'raw_html': str(sidebar)[:self.max_tokens_per_chunk * 4],
-            'structured_elements': [],
-            'section_type': 'sidebar'
-        }
-    
-    def _split_large_content(self, element) -> List[Dict[str, Any]]:
-        """Split large content into smaller chunks"""
-        chunks = []
-        current_chunk = ""
-        chunk_id = 3
-        
-        for child in element.children:
-            if hasattr(child, 'name'):
-                child_html = str(child)
-                if self.estimate_tokens(current_chunk + child_html) > self.max_tokens_per_chunk:
-                    if current_chunk:
-                        chunks.append({
-                            'chunk_id': f'chunk_{chunk_id}_main',
-                            'chunk_name': f'Main Content Part {chunk_id-2}',
-                            'raw_html': current_chunk,
-                            'structured_elements': [],
-                            'section_type': 'main_content'
-                        })
-                        current_chunk = child_html
-                        chunk_id += 1
-                    else:
-                        # Single element too large, truncate
-                        chunks.append({
-                            'chunk_id': f'chunk_{chunk_id}_main',
-                            'chunk_name': f'Main Content Part {chunk_id-2}',
-                            'raw_html': child_html[:self.max_tokens_per_chunk * 4],
-                            'structured_elements': [],
-                            'section_type': 'main_content'
-                        })
-                        chunk_id += 1
-                else:
-                    current_chunk += child_html
-        
-        if current_chunk:
-            chunks.append({
-                'chunk_id': f'chunk_{chunk_id}_main',
-                'chunk_name': f'Main Content Part {chunk_id-2}',
-                'raw_html': current_chunk,
+        """Return a list of chunk dicts compatible with ForensicDNAAnalyzer.
+
+        Each chunk has the keys:
+            chunk_id, chunk_name, raw_html (actually JSON AST text),
+            structured_elements, section_type
+        """
+        ast_dict = html_to_ast_dict(html)
+        ast_json = json.dumps(ast_dict, ensure_ascii=False)
+
+        # If it fits in one chunk, return immediately.
+        if self.estimate_tokens(ast_json) <= self.max_tokens_per_chunk:
+            return [{
+                'chunk_id': 'chunk_1_full_ast',
+                'chunk_name': 'Full Document AST',
+                'raw_html': ast_json,
                 'structured_elements': [],
-                'section_type': 'main_content'
+                'section_type': 'full_document_ast'
+            }]
+
+        # Otherwise, split the top-level children into buckets.
+        return self._split_ast_children(ast_dict)
+
+    # ------------------------------------------------------------------
+    # private – AST-level splitting
+    # ------------------------------------------------------------------
+    def _split_ast_children(self, ast_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Split a large AST into multiple chunks at the top-level children boundary."""
+        children = ast_dict.get('children', [])
+        if not children:
+            # Degenerate case – return what we have.
+            return [{
+                'chunk_id': 'chunk_1_ast',
+                'chunk_name': 'Document AST',
+                'raw_html': json.dumps(ast_dict, ensure_ascii=False),
+                'structured_elements': [],
+                'section_type': 'full_document_ast'
+            }]
+
+        chunks: List[Dict[str, Any]] = []
+        current_children: List[Any] = []
+        current_token_est = 0
+        chunk_idx = 1
+
+        for child in children:
+            child_json = json.dumps(child, ensure_ascii=False)
+            child_tokens = self.estimate_tokens(child_json)
+
+            if current_token_est + child_tokens > self.max_tokens_per_chunk and current_children:
+                # Flush the current bucket.
+                chunk_doc = {'tag': 'document_part', 'children': current_children}
+                chunks.append({
+                    'chunk_id': f'chunk_{chunk_idx}_ast',
+                    'chunk_name': f'Document AST Part {chunk_idx}',
+                    'raw_html': json.dumps(chunk_doc, ensure_ascii=False),
+                    'structured_elements': [],
+                    'section_type': 'partial_document_ast'
+                })
+                chunk_idx += 1
+                current_children = []
+                current_token_est = 0
+
+            current_children.append(child)
+            current_token_est += child_tokens
+
+        # Flush remaining
+        if current_children:
+            chunk_doc = {'tag': 'document_part', 'children': current_children}
+            chunks.append({
+                'chunk_id': f'chunk_{chunk_idx}_ast',
+                'chunk_name': f'Document AST Part {chunk_idx}',
+                'raw_html': json.dumps(chunk_doc, ensure_ascii=False),
+                'structured_elements': [],
+                'section_type': 'partial_document_ast'
             })
-        
-        return chunks
+
+        return chunks[:5]  # Safety cap – same as the old chunker
 
 
 class ForensicDNAAnalyzer:
@@ -267,7 +191,7 @@ class ForensicDNAAnalyzer:
     
     def __init__(self, model_name: str = "gemini-1.5-flash"):
         self.model_name = model_name
-        self.chunker = SemanticHTMLChunker()
+        self.chunker = ASTChunker()
     
     def analyze_content_dna(self, classified_data: Dict[str, Any], 
                           ai_response: Dict[str, Any]) -> DNAAnalysisResult:
@@ -339,33 +263,45 @@ class ForensicDNAAnalyzer:
     
     def _analyze_chunk(self, chunk: Dict[str, Any], query: str, 
                       ai_overview: str, classification: str) -> Dict[str, Any]:
-        """Analyze individual HTML chunk"""
-        
-        # Limit HTML content to avoid token limits
-        html_content = chunk['raw_html']
-        if len(html_content) > 4000:
-            html_content = html_content[:4000] + "..."
-        
+        """Analyze an individual AST JSON chunk."""
+
+        # The chunk['raw_html'] now contains a JSON AST string.
+        ast_content = chunk['raw_html']
+        # Safety truncation at ~60 000 chars (≈15 000 tokens).
+        if len(ast_content) > 60000:
+            ast_content = ast_content[:60000] + '...}'
+
         prompt = f"""
         **ROLE:** Forensic Content DNA Analyst
-        **TASK:** Extract actionable insights from HTML content for competitive analysis.
+        **TASK:** Extract actionable insights from a website's structural AST for competitive analysis.
 
         CONTEXT:
         - User Query: {query}
         - AI Overview: {ai_overview[:300]}...
         - Content Classification: {classification}
 
-        HTML CHUNK TO ANALYZE:
+        **INPUT FORMAT:**
+        The content below is a **Relational JSON AST** (Abstract Syntax Tree) of a web page.
+        Each node may have:
+          • "tag"  – the HTML element name (e.g. "section", "article", "header").
+          • "text" – the direct text content of that node (null if none).
+          • "attributes" – semantic attributes (href, id, name, content, etc.).
+          • "children" – nested child nodes.
+          • Strings instead of objects represent Markdown-rendered semantic text (headings, lists, paragraphs).
+          • "structured_data" nodes contain JSON-LD / Schema.org data.
+
+        AST CHUNK TO ANALYZE:
         Chunk ID: {chunk['chunk_id']}
         Section Type: {chunk['section_type']}
-        HTML Content: {html_content}
+        AST Content:
+        {ast_content}
 
         **ANALYSIS REQUIREMENTS:**
-        1. Identify entities (tools, platforms, metrics)
-        2. Extract statistics and numbers
-        3. Find unique value propositions
-        4. Analyze content structure
-        5. Determine relevance score
+        1. Identify entities (tools, platforms, metrics) mentioned in the text/children.
+        2. Extract statistics and numbers.
+        3. Find unique value propositions.
+        4. Analyze content structure (heading hierarchy, list patterns, structured data usage).
+        5. Determine relevance score (0-100) relative to the User Query.
 
         **CRITICAL:** Return ONLY valid JSON. No explanations outside JSON.
 
