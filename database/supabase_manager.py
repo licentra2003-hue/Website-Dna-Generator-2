@@ -4,6 +4,7 @@ Supabase Data Access Layer for DNA Pipeline
 Handles dual-source data workflow:
 - Google Flow: product_analysis_google -> product_analysis_dna_google
 - Perplexity Flow: product_analysis_perplexity -> product_analysis_dna_perplexity
+- ChatGPT Flow: product_analysis_chatgpt -> product_analysis_dna_chatgpt
 """
 
 import os
@@ -33,6 +34,7 @@ class DataSource(Enum):
     """Data source enumeration"""
     GOOGLE = "google"
     PERPLEXITY = "perplexity"
+    CHATGPT = "chatgpt"
 
 
 @dataclass
@@ -75,12 +77,14 @@ class SupabaseDataManager:
         # Table mappings
         self.input_tables = {
             DataSource.GOOGLE: "product_analysis_google",
-            DataSource.PERPLEXITY: "product_analysis_perplexity"
+            DataSource.PERPLEXITY: "product_analysis_perplexity",
+            DataSource.CHATGPT: "product_analysis_chatgpt"
         }
         
         self.output_tables = {
             DataSource.GOOGLE: "product_analysis_dna_google",
-            DataSource.PERPLEXITY: "product_analysis_dna_perplexity"
+            DataSource.PERPLEXITY: "product_analysis_dna_perplexity",
+            DataSource.CHATGPT: "product_analysis_dna_chatgpt"
         }
 
     def _get_deep_analysis_hash_column(self, data_source: DataSource) -> str:
@@ -88,6 +92,8 @@ class SupabaseDataManager:
             return "deep_analysis_google_hash"
         if data_source == DataSource.PERPLEXITY:
             return "deep_analysis_perplexity_hash"
+        if data_source == DataSource.CHATGPT:
+            return "deep_analysis_chatgpt_hash"
         raise ValueError(f"Unsupported data_source: {data_source}")
 
     def set_product_deep_analysis_hash(self, data_source: DataSource, product_id: str, input_hash: str) -> bool:
@@ -419,6 +425,7 @@ class SupabaseDataManager:
         stats = {
             "google": {"input_count": 0, "output_count": 0, "pending_count": 0},
             "perplexity": {"input_count": 0, "output_count": 0, "pending_count": 0},
+            "chatgpt": {"input_count": 0, "output_count": 0, "pending_count": 0},
             "timestamp": datetime.utcnow().isoformat()
         }
         

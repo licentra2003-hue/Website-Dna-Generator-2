@@ -31,10 +31,10 @@ logger = logging.getLogger(__name__)
 # Request models
 class ProcessRequest(BaseModel):
     product_id: str = Field(..., description="Product ID to process")
-    source: str = Field(..., description="Data source: google or perplexity")
+    source: str = Field(..., description="Data source: google, perplexity, or chatgpt")
 
 class BatchProcessRequest(BaseModel):
-    source: str = Field(..., description="Data source: google or perplexity")
+    source: str = Field(..., description="Data source: google, perplexity, or chatgpt")
     limit: Optional[int] = Field(10, description="Maximum number of products to process")
 
 class StatusRequest(BaseModel):
@@ -116,7 +116,7 @@ async def process_product(request: ProcessRequest, background_tasks: BackgroundT
     Process a single product through the DNA pipeline
     
     - **product_id**: Product identifier
-    - **source**: Data source (google or perplexity)
+    - **source**: Data source (google, perplexity, or chatgpt)
     """
     def _run_pipeline_background(ds: DataSource, product_id: str) -> None:
         orchestrator = DatabasePipelineOrchestrator()
@@ -130,7 +130,7 @@ async def process_product(request: ProcessRequest, background_tasks: BackgroundT
                 status="failed",
                 product_id=request.product_id,
                 data_source=request.source,
-                error=f"Invalid source '{request.source}'. Must be 'google' or 'perplexity'",
+                error=f"Invalid source '{request.source}'. Must be 'google', 'perplexity', or 'chatgpt'",
                 message="Validation failed"
             )
         
@@ -204,7 +204,7 @@ async def process_batch(request: BatchProcessRequest):
     """
     Process a batch of products through the DNA pipeline
     
-    - **source**: Data source (google or perplexity)
+    - **source**: Data source (google, perplexity, or chatgpt)
     - **limit**: Maximum number of products to process (default: 10)
     """
     try:
@@ -214,7 +214,7 @@ async def process_batch(request: BatchProcessRequest):
         except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid source '{request.source}'. Must be 'google' or 'perplexity'"
+                detail=f"Invalid source '{request.source}'. Must be 'google', 'perplexity', or 'chatgpt'"
             )
         
         logger.info(f"Received batch process request for {data_source.value} with limit {request.limit}")
@@ -244,7 +244,7 @@ async def check_status(request: StatusRequest):
     try:
         # Check both sources
         results = []
-        for source in [DataSource.GOOGLE, DataSource.PERPLEXITY]:
+        for source in [DataSource.GOOGLE, DataSource.PERPLEXITY, DataSource.CHATGPT]:
             try:
                 # Instantiate DatabasePipelineOrchestrator per request
                 orchestrator = DatabasePipelineOrchestrator()
@@ -294,7 +294,8 @@ async def get_sources():
     return {
         "sources": [
             {"value": "google", "label": "Google"},
-            {"value": "perplexity", "label": "Perplexity"}
+            {"value": "perplexity", "label": "Perplexity"},
+            {"value": "chatgpt", "label": "ChatGPT"}
         ]
     }
 

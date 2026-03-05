@@ -2,7 +2,7 @@
 Database-Driven DNA Pipeline Processor
 
 Replaces file-based processing with Supabase database integration.
-Supports dual-source workflow for Google and Perplexity data.
+Supports multi-source workflow for Google, Perplexity, and ChatGPT data.
 """
 
 import os
@@ -113,19 +113,21 @@ def process_batch_products(data_source: str, limit: Optional[int] = None, parall
 
 
 def process_all_sources(limit_per_source: Optional[int] = None) -> Dict[str, List[Dict[str, Any]]]:
-    """Process products from both Google and Perplexity sources"""
+    """Process products from Google, Perplexity, and ChatGPT sources"""
     logger = logging.getLogger(__name__)
     
     results = {
         "google": [],
-        "perplexity": []
+        "perplexity": [],
+        "chatgpt": []
     }
     
-    # Process both sources in parallel
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    # Process all sources in parallel
+    with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {
             executor.submit(process_batch_products, "google", limit_per_source): "google",
-            executor.submit(process_batch_products, "perplexity", limit_per_source): "perplexity"
+            executor.submit(process_batch_products, "perplexity", limit_per_source): "perplexity",
+            executor.submit(process_batch_products, "chatgpt", limit_per_source): "chatgpt"
         }
         
         for future in as_completed(futures):
@@ -153,7 +155,7 @@ def show_statistics():
         print("DNA PIPELINE PROCESSING STATISTICS")
         print("="*60)
         
-        for source in ["google", "perplexity"]:
+        for source in ["google", "perplexity", "chatgpt"]:
             source_stats = stats[source]
             print(f"\n{source.upper()} Source:")
             print(f"  Input Records: {source_stats['input_count']}")
@@ -170,7 +172,7 @@ def show_statistics():
 def main():
     """Main entry point"""
     parser = argparse.ArgumentParser(description="Database-Driven DNA Pipeline Processor")
-    parser.add_argument("--source", choices=["google", "perplexity", "all"], default="all",
+    parser.add_argument("--source", choices=["google", "perplexity", "chatgpt", "all"], default="all",
                        help="Data source to process")
     parser.add_argument("--product-id", type=str, help="Process specific product ID")
     parser.add_argument("--limit", type=int, help="Limit number of products to process")
