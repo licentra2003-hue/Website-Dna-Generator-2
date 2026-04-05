@@ -13,7 +13,7 @@ from typing import Dict, Any, Optional
 
 from final_aggregation_core import aggregate_pipeline_results
 from utils.timeout_handler import execute_with_timeout, TimeoutResult
-from utils.env_utils import is_production_mode
+from utils.env_utils import is_production_mode, is_explicit_debug_mode
 from pipeline_models import Job
 
 # Configure logging based on environment
@@ -62,6 +62,10 @@ class Stage3Worker:
             
             self.logger.info(f"Loaded {len(dna_results)} DNA analysis results")
             
+            if is_explicit_debug_mode():
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 3] Final Aggregation Started for {len(dna_results)} results")
+            
+            
             # Execute Master Blueprint aggregation with timeout
             result = execute_with_timeout(
                 aggregate_pipeline_results,
@@ -80,6 +84,9 @@ class Stage3Worker:
                 
                 self.logger.info(f"Run {run_id} completed Stage 3: Final aggregation complete")
                 
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 3] Final Aggregation Completed")
+                
                 return {
                     'status': 'completed',
                     'run_id': run_id,
@@ -92,6 +99,8 @@ class Stage3Worker:
             elif result.status == TimeoutResult.TIMEOUT:
                 error_msg = f"Stage 3 timeout after {self.timeout_per_job}s"
                 self.logger.warning(f"Run {run_id} failed Stage 3: {error_msg}")
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 3] Timeout Error")
                 
                 # Mark jobs as failed
                 for job in jobs:
@@ -108,6 +117,9 @@ class Stage3Worker:
             else:  # ERROR
                 error_msg = f"Stage 3 error: {result.error_message}"
                 self.logger.error(f"Run {run_id} failed Stage 3: {error_msg}")
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 3] Execution Error")
+                
                 
                 # Mark jobs as failed
                 for job in jobs:
@@ -124,6 +136,8 @@ class Stage3Worker:
         except Exception as e:
             error_msg = f"Unexpected error in Stage 3 ({type(e).__name__}): {str(e)}"
             self.logger.exception(f"Run {run_id} failed Stage 3 with unexpected error")
+            if is_explicit_debug_mode():
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 3] Unexpected error ({type(e).__name__})")
             try:
                 from error_email_sender import send_ai_error_email
                 send_ai_error_email(

@@ -28,7 +28,13 @@ from stage_1_worker import Stage1Worker
 from stage_2_worker import Stage2Worker
 from stage_3_worker import Stage3Worker
 from database.supabase_manager import SupabaseDataManager, DataSource, ProductAnalysisRecord, DNAAnalysisRecord
-from utils.env_utils import get_log_level
+from utils.env_utils import (
+    is_production_mode, 
+    is_debug_mode, 
+    is_explicit_debug_mode, 
+    get_log_level,
+    get_max_links_per_row
+)
 
 
 class DatabasePipelineOrchestrator:
@@ -118,6 +124,7 @@ class DatabasePipelineOrchestrator:
         base_response: Dict[str, Any] = {}
         merged_source_links: List[Any] = []
 
+        max_links_per_row = get_max_links_per_row()
         for row in input_rows:
             converted = self._convert_to_ai_response(getattr(row, 'raw_serp_results', None))
             if not base_response:
@@ -126,7 +133,12 @@ class DatabasePipelineOrchestrator:
             links = []
             if isinstance(converted, dict):
                 links = converted.get('source_links') or []
+            
+            # Apply Budget Filter: Take only the top X links from this row
             if isinstance(links, list) and links:
+                if len(links) > max_links_per_row:
+                    self.logger.info(f"Row {getattr(row, 'id', 'unknown')}: Limiting links from {len(links)} down to {max_links_per_row}.")
+                    links = links[:max_links_per_row]
                 merged_source_links.extend(links)
 
         if not base_response:
@@ -135,7 +147,7 @@ class DatabasePipelineOrchestrator:
                 'source_links': []
             }
 
-        # Deduplicate links while preserving order
+        # Deduplicate links across ALL rows while preserving order
         unique_links: List[Any] = []
         seen: set = set()
         for link in merged_source_links:

@@ -13,12 +13,30 @@ def is_production_mode():
     return node_env == 'production'
 
 def is_debug_mode():
-    """Check if running in debug/development mode"""
+    """Check if running in debug/development mode via NODE_ENV"""
     return not is_production_mode()
+
+def is_explicit_debug_mode():
+    """Check if the DEBUG variable is explicitly set to true in the .env file"""
+    return os.getenv('DEBUG', 'false').lower() in ('true', '1', 't', 'y', 'yes')
 
 def get_log_level():
     """Get appropriate log level based on environment"""
     return "ERROR" if is_production_mode() else "INFO"
+
+def get_max_rows():
+    """Get the maximum number of search result rows to fetch from Supabase (default: 5)"""
+    try:
+        return int(os.getenv('MAX_ROWS', '5'))
+    except (ValueError, TypeError):
+        return 5
+
+def get_max_links_per_row():
+    """Get the maximum number of unique links from EACH search result row (default: 3)"""
+    try:
+        return int(os.getenv('MAX_LINKS_PER_ROW', '3'))
+    except (ValueError, TypeError):
+        return 3
 
 def should_save_intermediate_files():
     """Check if intermediate files should be saved"""

@@ -17,7 +17,7 @@ from enum import Enum
 
 from supabase import create_client, Client
 from dotenv import load_dotenv
-from utils.env_utils import is_production_mode
+from utils.env_utils import is_production_mode, get_log_level, get_max_rows
 
 load_dotenv()
 
@@ -226,22 +226,16 @@ class SupabaseDataManager:
     
     def fetch_all_input_rows_for_product(self, data_source: DataSource, product_id: str) -> List[ProductAnalysisRecord]:
         """
-        Fetch all input rows for a specific product to generate hash
-        
-        Args:
-            data_source: GOOGLE or PERPLEXITY
-            product_id: Product identifier
-            
-        Returns:
-            List of all ProductAnalysisRecord objects for the product
+        Fetch all input rows for a specific product up to MAX_ROWS to generate hash
         """
         table_name = self.input_tables[data_source]
-        logger.info(f"Fetching all input rows for product {product_id} from {table_name}")
+        logger.info(f"Fetching input rows for product {product_id} from {table_name}")
         
         try:
+            max_rows = get_max_rows()
             response = self.client.table(table_name).select(
                 "id, product_id, raw_serp_results, created_at, updated_at"
-            ).eq("product_id", product_id).execute()
+            ).eq("product_id", product_id).order("created_at", desc=True).limit(max_rows).execute()
             
             if response.data and len(response.data) > 0:
                 records = []

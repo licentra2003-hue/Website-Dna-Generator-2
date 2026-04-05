@@ -19,6 +19,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), 'database'))
 
 from database.supabase_manager import SupabaseDataManager, DataSource
 from database.database_pipeline_orchestrator import DatabasePipelineOrchestrator
+from utils.env_utils import is_explicit_debug_mode
 
 
 def setup_logging():
@@ -42,8 +43,14 @@ def process_single_product(data_source: str, product_id: str) -> Dict[str, Any]:
         orchestrator = DatabasePipelineOrchestrator()
         
         # Process product
+        if is_explicit_debug_mode():
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [START] Starting analysis for product: {product_id} [Engine: {data_source.upper()}]")
+        
         result = orchestrator.process_product_from_database(source_enum, product_id)
         
+        if is_explicit_debug_mode():
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [END] Completed analysis for product: {product_id} [Engine: {data_source.upper()}] - Status: {result['status']}")
+            
         logger.info(f"Completed processing for product {product_id}: {result['status']}")
         return result
         
@@ -77,11 +84,14 @@ def process_batch_products(data_source: str, limit: Optional[int] = None, parall
             
             logger.info(f"Processing {len(products)} products in parallel")
             
+            if is_explicit_debug_mode():
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [BATCH-START] Queuing {len(products)} products for {data_source.upper()}")
+
             with ThreadPoolExecutor(max_workers=3) as executor:
                 futures = {
                     executor.submit(
-                        orchestrator.process_product_from_database, 
-                        source_enum, 
+                        process_single_product, 
+                        data_source, 
                         product.product_id
                     ): product.product_id 
                     for product in products

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from classification_core import classify_website, ClassificationResult
 from utils.timeout_handler import execute_with_timeout, TimeoutResult
-from utils.env_utils import is_production_mode
+from utils.env_utils import is_production_mode, is_explicit_debug_mode
 from pipeline_models import Job
 
 # Configure logging based on environment
@@ -57,6 +57,9 @@ class Stage1Worker:
         # Mark job as started
         job.mark_stage_start(1)
         
+        if is_explicit_debug_mode():
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 1] Classifying URL: {job.url}")
+        
         try:
             # Prepare input data for classification
             input_data = {
@@ -93,22 +96,32 @@ class Stage1Worker:
                 # Mark as completed (in-memory pipeline; no output_path)
                 job.mark_stage_complete(1, None)
                 
+                
                 self.logger.info(f"Job {job.job_id} completed Stage 1: {classification_result.classification}")
+                
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 1] Classification Result: {classification_result.classification} | URL: {job.url}")
                 
             elif result.status == TimeoutResult.TIMEOUT:
                 error_msg = f"Stage 1 timeout after {self.timeout_per_link}s"
                 job.mark_stage_failed(1, error_msg)
                 self.logger.warning(f"Job {job.job_id} failed Stage 1: {error_msg}")
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 1] Timeout Error | URL: {job.url}")
                 
             else:  # ERROR
                 error_msg = f"Stage 1 error: {result.error_message}"
                 job.mark_stage_failed(1, error_msg)
                 self.logger.error(f"Job {job.job_id} failed Stage 1: {error_msg}")
+                if is_explicit_debug_mode():
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 1] Execution Error | URL: {job.url}")
         
         except Exception as e:
             error_msg = f"Unexpected error in Stage 1 ({type(e).__name__}): {str(e)}"
             job.mark_stage_failed(1, error_msg)
             self.logger.exception(f"Job {job.job_id} failed Stage 1 with unexpected error")
+            if is_explicit_debug_mode():
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] [WORKFLOW] [STAGE 1] Unexpected Error ({type(e).__name__}) | URL: {job.url}")
             try:
                 from error_email_sender import send_ai_error_email
                 send_ai_error_email(
